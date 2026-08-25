@@ -4,7 +4,7 @@ Plugin Name: Latest YouTube Video Embedder
 Tags: youtube, youtube embed, latest video, playlist, rss, shortcode
 Requires at least: 4.5
 Tested up to: 6.8
-Stable tag: 1.2
+Stable tag: 1.3
 License: GPLv3 or later
 
 Embed the latest YouTube video from a channel or playlist using a WordPress shortcode — no API key required.
@@ -17,7 +17,7 @@ Use the shortcode `[latest_youtube_video]` anywhere in posts, pages, or widgets 
 You can also override the defaults inline via shortcode attributes. See "Usage" and "Shortcode" examples below.
 
 == Installation ==
-1. Download the plugin ZIP file from [GitHub Releases](https://github.com/your-repo-link).
+1. Download the plugin ZIP file from [GitHub Releases](https://github.com/USD21Developers/yt-latest-embed/releases).
 2. In your WordPress admin panel, navigate to `Plugins` → `Add New`.
 3. Click `Upload Plugin` and select the downloaded ZIP file.
 4. Activate the plugin after installation.
@@ -52,7 +52,18 @@ Optional variations:
 - For **channel ID**: Go to the YouTube channel → right-click → "View page source" → search for `"channel_id"` or use the full channel URL (`youtube.com/channel/UCxxxx`).
 - For **playlist ID**: Copy the part of the playlist URL after `?list=`. Example: `https://www.youtube.com/playlist?list=PLxyz123` → Playlist ID is `PLxyz123`.
 
+= What changed in version 1.3? =
+Version 1.3 uses the WordPress HTTP API to retrieve YouTube feeds instead of opening the remote URL directly through SimpleXML. It also validates HTTP responses, handles malformed or empty feeds safely, reads YouTube's `yt:videoId` element with a fallback to the legacy Atom entry ID, validates supplied IDs, and logs detailed retrieval errors when `WP_DEBUG` is enabled.
+
 == Changelog ==
+= 1.3 (08/24/2026) =
+* Fetch YouTube RSS feeds with `wp_remote_get()` for better WordPress and TLS compatibility
+* Handle WordPress HTTP errors, non-2xx responses, empty responses, and malformed XML
+* Prefer the feed's `yt:videoId` value with backward-compatible Atom ID parsing
+* Validate channel and playlist IDs before constructing requests
+* Preserve existing shortcodes, settings, and one-hour transient caching
+* Log diagnostic details when `WP_DEBUG` is enabled without exposing them to site visitors
+
 = 1.2 (07/31/2025) =
 * Fully updated to use public RSS feeds (no API key required)
 * Added support for playlist and channel mode

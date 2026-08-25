@@ -4,17 +4,17 @@ Plugin Name: Latest YouTube Video Embedder
 Tags: youtube, youtube embed, latest video, playlist, rss, shortcode
 Requires at least: 4.5
 Tested up to: 6.8
-Stable tag: 1.3
+Stable tag: 1.4
 License: GPLv3 or later
 
 Embed the latest YouTube video from a channel or playlist using a WordPress shortcode — no API key required.
 
 == Description ==
-**Latest YouTube Video Embedder (RSS Version)** allows you to embed the latest video from a YouTube **channel** or **playlist** using public RSS feeds — no YouTube API key required.  
-Configure your default channel ID and/or playlist ID via Dashboard > Settings > Latest YouTube Video.  
-Use the shortcode `[latest_youtube_video]` anywhere in posts, pages, or widgets to dynamically show the most recent upload.
+**Latest YouTube Video Embedder** retrieves the newest public YouTube video without requiring a YouTube Data API key.
 
-You can also override the defaults inline via shortcode attributes. See "Usage" and "Shortcode" examples below.
+The plugin tries YouTube's public RSS feed first. If YouTube's RSS service returns an error, it falls back to the public channel `/videos` page or playlist page and extracts the newest video ID from YouTube's own rendered page data. The most recent successful video ID is also retained as a last-known-good fallback so a temporary YouTube outage does not blank an existing embed.
+
+Configure your default channel ID and/or playlist ID via Dashboard > Settings > Latest YouTube Video. Use the shortcode `[latest_youtube_video]` anywhere in posts, pages, or widgets.
 
 == Installation ==
 1. Download the plugin ZIP file from [GitHub Releases](https://github.com/USD21Developers/yt-latest-embed/releases).
@@ -25,7 +25,7 @@ You can also override the defaults inline via shortcode attributes. See "Usage" 
 == Usage ==
 1. Go to **Settings** → **Latest YouTube Video** in your WordPress dashboard.
 2. Enter your default **channel ID** and/or **playlist ID**.
-3. Use the shortcode `[latest_youtube_video]` to embed the most recent video from the default channel.
+3. Use `[latest_youtube_video]` to embed the most recent video from the default channel.
 4. Use shortcode attributes to pull from a playlist or override the ID.
 
 == Shortcode ==
@@ -46,22 +46,33 @@ Optional variations:
 == FAQ ==
 
 = Do I need a YouTube API key? =
-**No.** This plugin uses YouTube’s public RSS feeds to retrieve video data, so there is no need to create or manage API keys or billing quotas.
+**No.** The plugin uses public YouTube RSS and public YouTube web pages. It does not call the authenticated YouTube Data API.
+
+= What happens if YouTube RSS is unavailable? =
+The plugin tries the corresponding public YouTube channel or playlist page. If that also fails and the plugin has previously retrieved a valid video for that source, it serves the last known good video instead.
+
+= How often does the plugin refresh? =
+A successful result is cached for one hour. The last known good video is stored separately and retained across transient expiration.
 
 = How do I get a channel or playlist ID? =
-- For **channel ID**: Go to the YouTube channel → right-click → "View page source" → search for `"channel_id"` or use the full channel URL (`youtube.com/channel/UCxxxx`).
-- For **playlist ID**: Copy the part of the playlist URL after `?list=`. Example: `https://www.youtube.com/playlist?list=PLxyz123` → Playlist ID is `PLxyz123`.
-
-= What changed in version 1.3? =
-Version 1.3 uses the WordPress HTTP API to retrieve YouTube feeds instead of opening the remote URL directly through SimpleXML. It also validates HTTP responses, handles malformed or empty feeds safely, reads YouTube's `yt:videoId` element with a fallback to the legacy Atom entry ID, validates supplied IDs, and logs detailed retrieval errors when `WP_DEBUG` is enabled.
+- For **channel ID**: use YouTube's Copy channel ID option or the `UC...` value from the channel URL/source.
+- For **playlist ID**: copy the part of the playlist URL after `?list=`.
 
 == Changelog ==
+= 1.4 (08/24/2026) =
+* Keep public RSS as the primary retrieval method
+* Fall back to the public YouTube channel `/videos` page when channel RSS fails
+* Fall back to the public YouTube playlist page when playlist RSS fails
+* Extract video IDs only from recognized YouTube video renderer structures
+* Retain a persistent last-known-good video ID for temporary YouTube outages
+* Keep one-hour transient caching and all existing shortcode/settings behavior
+* No YouTube API key required
+
 = 1.3 (08/24/2026) =
 * Fetch YouTube RSS feeds with `wp_remote_get()` for better WordPress and TLS compatibility
 * Handle WordPress HTTP errors, non-2xx responses, empty responses, and malformed XML
 * Prefer the feed's `yt:videoId` value with backward-compatible Atom ID parsing
 * Validate channel and playlist IDs before constructing requests
-* Preserve existing shortcodes, settings, and one-hour transient caching
 * Log diagnostic details when `WP_DEBUG` is enabled without exposing them to site visitors
 
 = 1.2 (07/31/2025) =

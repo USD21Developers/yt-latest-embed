@@ -1,8 +1,8 @@
 <?php
 /*
 Plugin Name: Latest YouTube Video Embedder (RSS Version)
-Description: Displays the latest YouTube video from a channel or playlist using public RSS feeds—no API key required.
-Version: 1.3
+Description: Displays the latest YouTube video from a channel or playlist using public RSS feeds with a public-page fallback—no API key required.
+Version: 1.4
 Author: Jeremy + Echo
 License: GPLv3 or later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
@@ -26,14 +26,23 @@ function lyv_log_error($message) {
     }
 }
 
-function lyv_get_video_id_from_feed($rss_url) {
-    $response = wp_remote_get($rss_url, [
+function lyv_http_get($url, $accept = '*/*') {
+    return wp_remote_get($url, [
         'timeout'     => 10,
         'redirection' => 3,
+        'user-agent'  => 'Mozilla/5.0 (compatible; LatestYouTubeVideoEmbedder/1.4; +' . home_url('/') . ')',
         'headers'     => [
-            'Accept' => 'application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8',
+            'Accept'          => $accept,
+            'Accept-Language' => 'en-US,en;q=0.9',
         ],
     ]);
+}
+
+function lyv_get_video_id_from_feed($rss_url) {
+    $response = lyv_http_get(
+        $rss_url,
+        'application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8'
+    );
 
     if (is_wp_error($response)) {
         lyv_log_error('RSS request failed: ' . $response->get_error_message());
@@ -101,6 +110,71 @@ function lyv_get_video_id_from_feed($rss_url) {
     return $video_id;
 }
 
+function lyv_get_video_id_from_public_page($source, $source_id) {
+    if ($source === 'channel') {
+        $page_url = 'https://www.youtube.com/channel/' . rawurlencode($source_id) . '/videos';
+    } elseif ($source === 'playlist') {
+        $page_url = add_query_arg('list', $source_id, 'https://www.youtube.com/playlist');
+    } else {
+        return new WP_Error('lyv_html_invalid_source', 'Could not retrieve video.');
+    }
+
+    $response = lyv_http_get(
+        $page_url,
+        'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
+    );
+
+    if (is_wp_error($response)) {
+        lyv_log_error('Public page request failed: ' . $response->get_error_message());
+        return new WP_Error('lyv_html_request_failed', 'Could not retrieve video.');
+    }
+
+    $status_code = wp_remote_retrieve_response_code($response);
+    if ($status_code < 200 || $status_code >= 300) {
+        lyv_log_error('Public page request returned HTTP ' . $status_code . '.');
+        return new WP_Error('lyv_html_http_error', 'Could not retrieve video.');
+    }
+
+    $body = wp_remote_retrieve_body($response);
+    if (trim($body) === '') {
+        lyv_log_error('Public page request returned an empty response body.');
+        return new WP_Error('lyv_html_empty_body', 'Could not retrieve video.');
+    }
+
+    $patterns = [
+        '/"videoRenderer"\s*:\s*\{\s*"videoId"\s*:\s*"([A-Za-z0-9_-]{11})"/',
+        '/"gridVideoRenderer"\s*:\s*\{\s*"videoId"\s*:\s*"([A-Za-z0-9_-]{11})"/',
+        '/"playlistVideoRenderer"\s*:\s*\{\s*"videoId"\s*:\s*"([A-Za-z0-9_-]{11})"/',
+    ];
+
+    foreach ($patterns as $pattern) {
+        if (preg_match($pattern, $body, $matches)) {
+            $video_id = lyv_normalize_youtube_id($matches[1]);
+            if ($video_id !== '') {
+                lyv_log_error('RSS unavailable; public YouTube page fallback succeeded.');
+                return $video_id;
+            }
+        }
+    }
+
+    lyv_log_error('Public YouTube page did not contain a recognized latest-video renderer.');
+    return new WP_Error('lyv_html_no_video_id', 'No video found in feed.');
+}
+
+function lyv_get_last_good_video_id($cache_identity) {
+    return lyv_normalize_youtube_id(
+        get_option('lyv_last_good_' . md5($cache_identity), '')
+    );
+}
+
+function lyv_store_last_good_video_id($cache_identity, $video_id) {
+    update_option(
+        'lyv_last_good_' . md5($cache_identity),
+        lyv_normalize_youtube_id($video_id),
+        false
+    );
+}
+
 function lyv_display_latest_video($atts) {
     $options = get_option('lyv_plugin_settings');
 
@@ -130,21 +204,38 @@ function lyv_display_latest_video($atts) {
     }
 
     if ($source === 'channel' && !empty($channel_id)) {
+        $source_id = $channel_id;
         $rss_url = add_query_arg('channel_id', $channel_id, 'https://www.youtube.com/feeds/videos.xml');
     } elseif ($source === 'playlist' && !empty($playlist_id)) {
+        $source_id = $playlist_id;
         $rss_url = add_query_arg('playlist_id', $playlist_id, 'https://www.youtube.com/feeds/videos.xml');
     } else {
         return 'No valid channel or playlist ID provided.';
     }
 
-    $transient_key = 'lyv_rss_' . md5($rss_url);
-    $video_id = get_transient($transient_key);
+    $cache_identity = $source . ':' . $source_id;
+    $transient_key = 'lyv_latest_' . md5($cache_identity);
+    $video_id = lyv_normalize_youtube_id(get_transient($transient_key));
 
     if (!$video_id) {
         $video_id = lyv_get_video_id_from_feed($rss_url);
 
         if (is_wp_error($video_id)) {
-            return esc_html($video_id->get_error_message());
+            lyv_log_error('RSS lookup failed; trying public YouTube page fallback.');
+            $video_id = lyv_get_video_id_from_public_page($source, $source_id);
+        }
+
+        if (is_wp_error($video_id)) {
+            $last_good_video_id = lyv_get_last_good_video_id($cache_identity);
+
+            if ($last_good_video_id !== '') {
+                lyv_log_error('Live retrieval failed; serving last known good video ID.');
+                $video_id = $last_good_video_id;
+            } else {
+                return esc_html($video_id->get_error_message());
+            }
+        } else {
+            lyv_store_last_good_video_id($cache_identity, $video_id);
         }
 
         set_transient($transient_key, $video_id, HOUR_IN_SECONDS);
@@ -161,7 +252,7 @@ function lyv_admin_menu() {
 function lyv_settings_page() {
     ?>
     <div class="wrap">
-        <h1>Latest YouTube Video Settings (RSS Version)</h1>
+        <h1>Latest YouTube Video Settings (RSS + Public Page Fallback)</h1>
         <form method="post" action="options.php">
             <?php
             settings_fields('lyv_plugin_settings_group');

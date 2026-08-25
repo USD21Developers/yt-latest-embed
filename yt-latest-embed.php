@@ -2,13 +2,98 @@
 /*
 Plugin Name: Latest YouTube Video Embedder (RSS Version)
 Description: Displays the latest YouTube video from a channel or playlist using public RSS feeds—no API key required.
-Version: 1.2
+Version: 1.3
 Author: Jeremy + Echo
 License: GPLv3 or later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 */
 
 add_shortcode('latest_youtube_video', 'lyv_display_latest_video');
+
+function lyv_normalize_youtube_id($value) {
+    $value = trim((string) $value);
+
+    if ($value === '' || !preg_match('/^[A-Za-z0-9_-]+$/', $value)) {
+        return '';
+    }
+
+    return $value;
+}
+
+function lyv_log_error($message) {
+    if (defined('WP_DEBUG') && WP_DEBUG) {
+        error_log('[Latest YouTube Video Embedder] ' . $message);
+    }
+}
+
+function lyv_get_video_id_from_feed($rss_url) {
+    $response = wp_remote_get($rss_url, [
+        'timeout'     => 10,
+        'redirection' => 3,
+        'headers'     => [
+            'Accept' => 'application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8',
+        ],
+    ]);
+
+    if (is_wp_error($response)) {
+        lyv_log_error('RSS request failed: ' . $response->get_error_message());
+        return new WP_Error('lyv_rss_request_failed', 'Could not retrieve video.');
+    }
+
+    $status_code = wp_remote_retrieve_response_code($response);
+    if ($status_code < 200 || $status_code >= 300) {
+        lyv_log_error('RSS request returned HTTP ' . $status_code . '.');
+        return new WP_Error('lyv_rss_http_error', 'Could not retrieve video.');
+    }
+
+    $body = wp_remote_retrieve_body($response);
+    if (trim($body) === '') {
+        lyv_log_error('RSS request returned an empty response body.');
+        return new WP_Error('lyv_rss_empty_body', 'Could not retrieve video.');
+    }
+
+    $previous = libxml_use_internal_errors(true);
+    $rss = simplexml_load_string($body);
+    $xml_errors = libxml_get_errors();
+    libxml_clear_errors();
+    libxml_use_internal_errors($previous);
+
+    if (!$rss) {
+        if (!empty($xml_errors)) {
+            lyv_log_error('Could not parse RSS XML: ' . trim($xml_errors[0]->message));
+        } else {
+            lyv_log_error('Could not parse RSS XML.');
+        }
+        return new WP_Error('lyv_rss_parse_error', 'Could not retrieve video.');
+    }
+
+    if (empty($rss->entry[0])) {
+        lyv_log_error('RSS feed did not contain any video entries.');
+        return new WP_Error('lyv_rss_no_entries', 'No video found in feed.');
+    }
+
+    $entry = $rss->entry[0];
+    $video_id = '';
+
+    $yt_namespace = $entry->children('http://www.youtube.com/xml/schemas/2015');
+    if (isset($yt_namespace->videoId)) {
+        $video_id = lyv_normalize_youtube_id((string) $yt_namespace->videoId);
+    }
+
+    if ($video_id === '' && isset($entry->id)) {
+        $yt_id_string = (string) $entry->id;
+        if (preg_match('#video:([A-Za-z0-9_-]+)$#', $yt_id_string, $matches)) {
+            $video_id = lyv_normalize_youtube_id($matches[1]);
+        }
+    }
+
+    if ($video_id === '') {
+        lyv_log_error('RSS feed entry did not contain a valid YouTube video ID.');
+        return new WP_Error('lyv_rss_no_video_id', 'No video found in feed.');
+    }
+
+    return $video_id;
+}
 
 function lyv_display_latest_video($atts) {
     $options = get_option('lyv_plugin_settings');
@@ -20,9 +105,9 @@ function lyv_display_latest_video($atts) {
     ], $atts);
 
     $video_id = '';
-    $source = $atts['source'];
-    $channel_id = trim($atts['channel']);
-    $playlist_id = trim($atts['playlist']);
+    $source = sanitize_key($atts['source']);
+    $channel_id = lyv_normalize_youtube_id($atts['channel']);
+    $playlist_id = lyv_normalize_youtube_id($atts['playlist']);
 
     if (!empty($channel_id)) {
         $source = 'channel';
@@ -33,15 +118,15 @@ function lyv_display_latest_video($atts) {
     }
 
     if ($source === 'channel' && empty($channel_id)) {
-        $channel_id = $options['channel_id'] ?? '';
+        $channel_id = lyv_normalize_youtube_id($options['channel_id'] ?? '');
     } elseif ($source === 'playlist' && empty($playlist_id)) {
-        $playlist_id = $options['playlist_id'] ?? '';
+        $playlist_id = lyv_normalize_youtube_id($options['playlist_id'] ?? '');
     }
 
     if ($source === 'channel' && !empty($channel_id)) {
-        $rss_url = "https://www.youtube.com/feeds/videos.xml?channel_id={$channel_id}";
+        $rss_url = add_query_arg('channel_id', $channel_id, 'https://www.youtube.com/feeds/videos.xml');
     } elseif ($source === 'playlist' && !empty($playlist_id)) {
-        $rss_url = "https://www.youtube.com/feeds/videos.xml?playlist_id={$playlist_id}";
+        $rss_url = add_query_arg('playlist_id', $playlist_id, 'https://www.youtube.com/feeds/videos.xml');
     } else {
         return 'No valid channel or playlist ID provided.';
     }
@@ -50,18 +135,13 @@ function lyv_display_latest_video($atts) {
     $video_id = get_transient($transient_key);
 
     if (!$video_id) {
-        $rss = @simplexml_load_file($rss_url);
-        if (!$rss || empty($rss->entry[0]->id)) {
-            return 'Could not retrieve video.';
+        $video_id = lyv_get_video_id_from_feed($rss_url);
+
+        if (is_wp_error($video_id)) {
+            return esc_html($video_id->get_error_message());
         }
 
-        $yt_id_string = (string)$rss->entry[0]->id;
-        if (preg_match('#video:(.*)$#', $yt_id_string, $matches)) {
-            $video_id = $matches[1];
-            set_transient($transient_key, $video_id, HOUR_IN_SECONDS);
-        } else {
-            return 'No video found in feed.';
-        }
+        set_transient($transient_key, $video_id, HOUR_IN_SECONDS);
     }
 
     return '<iframe width="560" height="315" src="https://www.youtube.com/embed/' . esc_attr($video_id) . '" frameborder="0" allowfullscreen></iframe>';
@@ -96,11 +176,11 @@ function lyv_settings_page() {
 add_action('admin_init', 'lyv_admin_init');
 function lyv_admin_init() {
     register_setting('lyv_plugin_settings_group', 'lyv_plugin_settings', function($input) {
-    $output = [];
-    $output['channel_id'] = sanitize_text_field($input['channel_id'] ?? '');
-    $output['playlist_id'] = sanitize_text_field($input['playlist_id'] ?? '');
-    return $output;
-});
+        $output = [];
+        $output['channel_id'] = lyv_normalize_youtube_id($input['channel_id'] ?? '');
+        $output['playlist_id'] = lyv_normalize_youtube_id($input['playlist_id'] ?? '');
+        return $output;
+    });
 
     add_settings_section('lyv_main_section', 'Default YouTube IDs (for fallback)', null, 'lyv-settings');
 

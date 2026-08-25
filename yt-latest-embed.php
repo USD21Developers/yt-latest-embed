@@ -52,6 +52,11 @@ function lyv_get_video_id_from_feed($rss_url) {
         return new WP_Error('lyv_rss_empty_body', 'Could not retrieve video.');
     }
 
+    if (!function_exists('simplexml_load_string')) {
+        lyv_log_error('The PHP SimpleXML extension is not available.');
+        return new WP_Error('lyv_simplexml_missing', 'Could not retrieve video.');
+    }
+
     $previous = libxml_use_internal_errors(true);
     $rss = simplexml_load_string($body);
     $xml_errors = libxml_get_errors();
@@ -67,12 +72,13 @@ function lyv_get_video_id_from_feed($rss_url) {
         return new WP_Error('lyv_rss_parse_error', 'Could not retrieve video.');
     }
 
-    if (empty($rss->entry[0])) {
+    $atom = $rss->children('http://www.w3.org/2005/Atom');
+    if (empty($atom->entry[0])) {
         lyv_log_error('RSS feed did not contain any video entries.');
         return new WP_Error('lyv_rss_no_entries', 'No video found in feed.');
     }
 
-    $entry = $rss->entry[0];
+    $entry = $atom->entry[0];
     $video_id = '';
 
     $yt_namespace = $entry->children('http://www.youtube.com/xml/schemas/2015');

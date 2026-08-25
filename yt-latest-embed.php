@@ -2,7 +2,7 @@
 /*
 Plugin Name: Latest YouTube Video Embedder (RSS Version)
 Description: Displays the latest YouTube video from a channel or playlist using public RSS feeds with a public-page fallback—no API key required.
-Version: 1.4
+Version: 1.4.1
 Author: Jeremy + Echo
 License: GPLv3 or later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
@@ -30,7 +30,7 @@ function lyv_http_get($url, $accept = '*/*') {
     return wp_remote_get($url, [
         'timeout'     => 10,
         'redirection' => 3,
-        'user-agent'  => 'Mozilla/5.0 (compatible; LatestYouTubeVideoEmbedder/1.4; +' . home_url('/') . ')',
+        'user-agent'  => 'Mozilla/5.0 (compatible; LatestYouTubeVideoEmbedder/1.4.1; +' . home_url('/') . ')',
         'headers'     => [
             'Accept'          => $accept,
             'Accept-Language' => 'en-US,en;q=0.9',
@@ -141,23 +141,48 @@ function lyv_get_video_id_from_public_page($source, $source_id) {
         return new WP_Error('lyv_html_empty_body', 'Could not retrieve video.');
     }
 
+    // Current YouTube channel/playlist pages expose playable items through
+    // watchEndpoint.videoId even when legacy *VideoRenderer names are absent.
+    // Collect these navigation targets in document order, de-duplicate them,
+    // and use the first valid video on the requested /videos or playlist page.
+    if (preg_match_all(
+        '/"watchEndpoint"\s*:\s*\{\s*"videoId"\s*:\s*"([A-Za-z0-9_-]{11})"/',
+        $body,
+        $matches
+    )) {
+        $seen = [];
+
+        foreach ($matches[1] as $candidate) {
+            $video_id = lyv_normalize_youtube_id($candidate);
+
+            if ($video_id === '' || isset($seen[$video_id])) {
+                continue;
+            }
+
+            $seen[$video_id] = true;
+            lyv_log_error('RSS unavailable; public YouTube page watchEndpoint fallback succeeded.');
+            return $video_id;
+        }
+    }
+
+    // Backward-compatible fallbacks for older YouTube page structures.
     $patterns = [
-        '/"videoRenderer"\s*:\s*\{\s*"videoId"\s*:\s*"([A-Za-z0-9_-]{11})"/',
-        '/"gridVideoRenderer"\s*:\s*\{\s*"videoId"\s*:\s*"([A-Za-z0-9_-]{11})"/',
-        '/"playlistVideoRenderer"\s*:\s*\{\s*"videoId"\s*:\s*"([A-Za-z0-9_-]{11})"/',
+        '/"videoRenderer"\s*:\s*\{[^{}]{0,2000}?"videoId"\s*:\s*"([A-Za-z0-9_-]{11})"/s',
+        '/"gridVideoRenderer"\s*:\s*\{[^{}]{0,2000}?"videoId"\s*:\s*"([A-Za-z0-9_-]{11})"/s',
+        '/"playlistVideoRenderer"\s*:\s*\{[^{}]{0,2000}?"videoId"\s*:\s*"([A-Za-z0-9_-]{11})"/s',
     ];
 
     foreach ($patterns as $pattern) {
         if (preg_match($pattern, $body, $matches)) {
             $video_id = lyv_normalize_youtube_id($matches[1]);
             if ($video_id !== '') {
-                lyv_log_error('RSS unavailable; public YouTube page fallback succeeded.');
+                lyv_log_error('RSS unavailable; legacy public YouTube page fallback succeeded.');
                 return $video_id;
             }
         }
     }
 
-    lyv_log_error('Public YouTube page did not contain a recognized latest-video renderer.');
+    lyv_log_error('Public YouTube page did not contain a recognized latest-video target.');
     return new WP_Error('lyv_html_no_video_id', 'No video found in feed.');
 }
 
